@@ -13,7 +13,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from . import __version__
-from .dds import write_dds
+from .dds import is_current as dds_is_current, write_dds
 from .dem import load_dem
 from .dsf import encode_mesh_dsf, load_dsf_bytes, make_overlay_dsf, raster_atoms_from
 from .geo import TEXTURE_TILES, block_bounds, folder_name, ground_resolution, tile_name
@@ -167,7 +167,7 @@ class TileBuilder:
         code = f"{s.provider.code}{s.zoom}"
         tex_names = {b: f"{b[1] * TEXTURE_TILES}_{b[0] * TEXTURE_TILES}_{code}" for b in mesh.blocks}
         todo = [b for b in mesh.blocks
-                if not (s.skip_existing and os.path.exists(os.path.join(tex_dir, tex_names[b] + ".dds")))]
+                if not (s.skip_existing and dds_is_current(os.path.join(tex_dir, tex_names[b] + ".dds")))]
         if len(todo) < len(mesh.blocks):
             self.log(f"{len(mesh.blocks) - len(todo)} textures already exist, reusing them.")
         for b in mesh.blocks:
@@ -224,22 +224,40 @@ class TileBuilder:
         overlay_ok = False
         gpath = global_dsf_path(self.xplane_root, lat, lon) if self.xplane_root else None
         if gpath and (s.copy_rasters or s.overlays):
+            gdata = None
             try:
                 gdata = load_dsf_bytes(gpath)
-                if s.copy_rasters:
+            except Exception as exc:
+                self.log(f"Could not read X-Plane's default scenery for this tile: {exc}")
+            if gdata is not None and s.copy_rasters:
+                try:
                     raster = raster_atoms_from(gdata)
                     if raster:
                         self.log(f"Copied raster layers from X-Plane scenery: {', '.join(raster.names)}")
-                if s.overlays:
-                    odir = os.path.join(s.custom_scenery, OVERLAY_PACK, "Earth nav data", folder_name(lat, lon))
+                except Exception as exc:
+                    self.log(f"Could not copy raster layers from X-Plane's scenery: {exc}")
+                    raster = None
+            if s.overlays:
+                odir = os.path.join(s.custom_scenery, OVERLAY_PACK, "Earth nav data", folder_name(lat, lon))
+                opath = os.path.join(odir, name + ".dsf")
+                try:
+                    if gdata is None:
+                        raise ValueError("no data")
+                    overlay = make_overlay_dsf(gdata)
                     os.makedirs(odir, exist_ok=True)
-                    with open(os.path.join(odir, name + ".dsf"), "wb") as f:
-                        f.write(make_overlay_dsf(gdata))
+                    with open(opath + ".part", "wb") as f:
+                        f.write(overlay)
+                    os.replace(opath + ".part", opath)
                     overlay_ok = True
                     self.log("Wrote overlay DSF (X-Plane's roads, buildings and forests) to " + OVERLAY_PACK)
-            except Exception as exc:
-                self.log(f"Could not use X-Plane's default scenery for this tile: {exc}")
-                raster = None
+                except Exception as exc:
+                    self.log(f"Could not copy X-Plane's buildings, roads and forests for this tile: {exc}")
+                    for leftover in (opath, opath + ".part"):     # never leave an empty DSF behind
+                        try:
+                            if leftover.endswith(".part") or os.path.getsize(leftover) == 0:
+                                os.remove(leftover)
+                        except OSError:
+                            pass
         elif s.overlays:
             self.log("X-Plane's default scenery for this tile was not found - no overlays.")
 

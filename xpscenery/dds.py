@@ -1,8 +1,9 @@
 """DXT1 (BC1) DDS writer with a full mipmap chain, using Pillow's built-in BC1 encoder.
 
-X-Plane uploads DDS data to the GPU as-is, so the first row stored in the file is the *bottom*
-of the texture (t = 0).  Images are therefore flipped vertically before encoding, exactly like
-X-Plane's own DDSTool does.
+Images are stored top row first, like any normal image: in X-Plane the first stored row is the
+top of the texture (t = 1). Version 1.0.0 flipped them, which showed every texture upside down
+in X-Plane (seen in X-Plane 11, Dec 2026), so files are stamped with a format marker and
+textures without it are rebuilt instead of reused.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ DDSD_CAPS, DDSD_HEIGHT, DDSD_WIDTH, DDSD_PIXELFORMAT = 0x1, 0x2, 0x4, 0x1000
 DDSD_MIPMAPCOUNT, DDSD_LINEARSIZE = 0x20000, 0x80000
 DDPF_FOURCC = 0x4
 DDSCAPS_COMPLEX, DDSCAPS_TEXTURE, DDSCAPS_MIPMAP = 0x8, 0x1000, 0x400000
+MARKER = b"XPSBtop1"      # in the header's reserved space: "written by this tool, top row first"
 
 
 def _bc1(img: Image.Image) -> bytes:
@@ -30,7 +32,7 @@ def _bc1_size(w: int, h: int) -> int:
     return max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * 8
 
 
-def encode_dds(img: Image.Image, flip: bool = True) -> bytes:
+def encode_dds(img: Image.Image, flip: bool = False) -> bytes:
     """Encode an RGB image as DXT1 with mipmaps down to 4x4 (smaller levels are padded blocks anyway)."""
     img = img.convert("RGB")
     if flip:
@@ -49,11 +51,12 @@ def encode_dds(img: Image.Image, flip: bool = True) -> bytes:
             break
         cur = cur.reduce(2)
     header = struct.pack(
-        "<4s7I44x",
+        "<4s7I8s36x",
         b"DDS ",
         124,
         DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT | DDSD_MIPMAPCOUNT | DDSD_LINEARSIZE,
         h, w, len(levels[0]), 0, len(levels),
+        MARKER if not flip else b"",
     )
     header += struct.pack("<2I4s5I", 32, DDPF_FOURCC, b"DXT1", 0, 0, 0, 0, 0)
     header += struct.pack("<5I", DDSCAPS_COMPLEX | DDSCAPS_TEXTURE | DDSCAPS_MIPMAP, 0, 0, 0, 0)
@@ -61,7 +64,17 @@ def encode_dds(img: Image.Image, flip: bool = True) -> bytes:
     return header + b"".join(levels)
 
 
-def write_dds(img: Image.Image, path: str, flip: bool = True) -> None:
+def is_current(path: str) -> bool:
+    """True if the file is a texture this version wrote (safe to reuse)."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(40)
+    except OSError:
+        return False
+    return len(head) == 40 and head[:4] == b"DDS " and head[32:40] == MARKER
+
+
+def write_dds(img: Image.Image, path: str, flip: bool = False) -> None:
     data = encode_dds(img, flip=flip)
     tmp = path + ".part"
     with open(tmp, "wb") as f:

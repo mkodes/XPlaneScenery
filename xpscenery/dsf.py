@@ -434,7 +434,9 @@ def command_length(data: bytes, pos: int) -> int:
             q += 1 + 2 * data[q]
         return q - pos
     if c == 15:
-        return 1 + 2 + 1 + 2 * data[p + 2]
+        # uint8 = number of windings, followed by windings + 1 boundary indices. The written spec
+        # says "N indices", but X-Plane's own reader (xptools DSFLib.cpp) reads count + 1.
+        return 1 + 2 + 1 + 2 * (data[p + 2] + 1)
     if c == 32:
         return 2 + data[p]
     if c == 33:
@@ -450,8 +452,30 @@ def iter_commands(cmds: bytes):
     n = len(cmds)
     while pos < n:
         length = command_length(cmds, pos)
+        if pos + length > n:
+            raise ValueError(f"DSF command {cmds[pos]} at offset {pos} runs past the end of the data")
         yield cmds[pos], pos, pos + length
         pos += length
+
+
+def check_commands(dsf: DSF):
+    """Walk all commands and check that pool and definition indices exist. A reader that lost
+    its place in the byte stream fails here instead of writing a broken file."""
+    geod = dsf.atom("GEOD")
+    n_pools = max(len(geod.all("POOL")), len(geod.all("PO32"))) if geod else 0
+    n_defs = max(len(dsf.definitions(k)) for k in ("TERT", "OBJT", "POLY", "NETW"))
+    cmds = dsf.atom("CMDS").payload
+    for c, s, e in iter_commands(cmds):
+        if c == 1:
+            idx = struct.unpack_from("<H", cmds, s + 1)[0]
+            limit = n_pools
+        elif c in (3, 4, 5):
+            idx = int.from_bytes(cmds[s + 1:e], "little")
+            limit = n_defs
+        else:
+            continue
+        if idx >= limit:
+            raise ValueError(f"DSF command {c} at offset {s} refers to item {idx} of {limit}")
 
 
 def extract_patches(dsf: DSF):
@@ -498,6 +522,7 @@ def make_overlay_dsf(data: bytes, creation_agent: str = "XP Scenery Builder") ->
     and marks the file with sim/overlay = 1 (this is what Ortho4XP's 'overlays' step produces).
     """
     src = parse_dsf(data)
+    check_commands(src)
     props = [(k, v) for k, v in src.properties if k not in ("sim/overlay", "sim/creation_agent")]
     props += [("sim/overlay", "1"), ("sim/creation_agent", creation_agent)]
     out = bytearray(COOKIE + struct.pack("<I", 1))
