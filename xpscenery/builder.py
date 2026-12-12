@@ -17,9 +17,9 @@ from .dds import write_dds
 from .dem import load_dem
 from .dsf import encode_mesh_dsf, load_dsf_bytes, make_overlay_dsf, raster_atoms_from
 from .geo import TEXTURE_TILES, block_bounds, folder_name, ground_resolution, tile_name
-from .imagery import Provider, TileFetcher
+from .imagery import Provider, TileFetcher, provider_by_key
 from .mesh import build_mesh, mesh_patches
-from .water import build_water, fetch_osm_water, water_from_dem
+from .water import build_water, fetch_osm_water, forget_osm_water, water_from_dem
 from .xplane import global_dsf_path, register_packs, xplane_root_from_custom_scenery
 
 USER_AGENT = f"XPSceneryBuilder/{__version__}"
@@ -138,8 +138,15 @@ class TileBuilder:
         if s.water:
             progress(0.02, "water (OpenStreetMap)")
             try:
-                osm = fetch_osm_water(lat, lon, os.path.join(cache, "osm"), self.session, self.log, self.cancel)
-                water = build_water(osm, lat, lon, all_sea_hint=(not dem.available) or dem.max_elevation <= 0)
+                osm_cache = os.path.join(cache, "osm")
+                osm = fetch_osm_water(lat, lon, osm_cache, self.session, self.log, self.cancel)
+                water = build_water(osm, lat, lon, all_sea_hint=(not dem.available) or dem.max_elevation <= 0,
+                                    dem=dem)
+                for note in water.notes:
+                    self.log(f"WARNING: {note}")
+                if water.notes:
+                    # maybe the server sent incomplete data: ask again next time this tile is built
+                    forget_osm_water(lat, lon, osm_cache)
             except InterruptedError:
                 raise BuildCancelled()
             except RuntimeError as exc:
@@ -166,7 +173,8 @@ class TileBuilder:
         for b in mesh.blocks:
             self._write_ter(os.path.join(ter_dir, tex_names[b] + ".ter"), tex_names[b], b)
 
-        fetcher = TileFetcher(s.provider, self.session, s.threads, self.cancel, self.log)
+        fallback = provider_by_key(s.provider.fallback) if s.provider.fallback else None
+        fetcher = TileFetcher(s.provider, self.session, s.threads, self.cancel, self.log, fallback)
         total_tiles = max(1, len(todo) * TEXTURE_TILES * TEXTURE_TILES)
         done_tiles = [0]
         lock = threading.Lock()
@@ -205,6 +213,9 @@ class TileBuilder:
         if todo:
             mb = fetcher.bytes / 1e6
             self.log(f"Downloaded {fetcher.downloaded:,} image tiles ({mb:,.0f} MB) in {_fmt_eta(time.time() - t_tex)}.")
+            if fetcher.from_fallback:
+                self.log(f"{fetcher.from_fallback:,} image tiles came from {fetcher.fallback.provider.name}: "
+                         f"{s.provider.name} has no imagery there (open sea or outside its area).")
         self._check()
 
         # 5. DSF (+ optional data from X-Plane's own scenery)

@@ -11,7 +11,9 @@ straight into X-Plane's `Custom Scenery` folder.
 
 1. Install **Python 3.10 or newer** from <https://www.python.org/downloads/> and tick
    *"Add python.exe to PATH"* during setup.
-2. Double-click **`run.bat`**. The first start installs the required packages automatically.
+2. Double-click **`run.bat`**. The first start creates a private Python environment in the
+   `.venv` folder next to it and installs the required packages there (a few minutes, once).
+   Nothing is installed into your main Python, and deleting the project folder removes everything.
 3. In the app:
    1. **Choose your area**: click squares on the map (each is 1° × 1°, about 100 × 110 km).
       Hold **Shift and drag** to select a whole area. Use the search box to jump to a city or
@@ -22,7 +24,8 @@ straight into X-Plane's `Custom Scenery` folder.
       is installed.
 4. Press **Build scenery**, then start X-Plane.
 
-On macOS or Linux run `./run.sh` instead (Python with Tk support is needed, e.g. `brew install python-tk`).
+On macOS or Linux run `./run.sh` instead. It uses a `.venv` folder the same way (Python with Tk
+support is needed, e.g. `brew install python-tk` or `sudo apt install python3-venv python3-tk`).
 
 Tiles you have already built show up in **green** on the map. Right-click a tile to open its folder.
 
@@ -45,9 +48,12 @@ How it works:
 
 * **Elevation**: 1 arc-second (~30 m) DEM from the AWS Open Data *Terrain Tiles* (SRTM and other sources).
 * **Water**: sea, lakes, reservoirs and rivers from OpenStreetMap (Overpass API). The terrain mesh is
-  cut exactly along the shorelines, so X-Plane draws real water there. If the OpenStreetMap servers
-  are too busy, the sea is taken from the elevation data instead and the log tells you; rebuild
-  the tile later to get the precise coastline.
+  cut exactly along the shorelines, so X-Plane draws real water there. The coastline is checked
+  against the elevation data (which includes the sea floor): small breaks in the OpenStreetMap
+  coastline are bridged, and where OpenStreetMap and the elevation data clearly disagree, the
+  elevation data wins. If the OpenStreetMap servers are too busy, the sea is taken from the
+  elevation data instead. The log tells you in both cases; rebuild the tile later to get the
+  precise coastline.
 * **Mesh**: a grid that follows every texture boundary and every shoreline. There are no cracks:
   shared vertices are stored bit-identically.
 * **Textures**: 16 × 16 map tiles are stitched into each 4096 px texture and compressed to DDS.
@@ -62,7 +68,7 @@ How it works:
 
 | Option | Meaning |
 |---|---|
-| Imagery source | **Esri World Imagery** (worldwide, high resolution), **USGS** (USA only, public domain, up to detail 16), **Sentinel-2 cloudless** (worldwide 10 m, non-commercial licence, up to detail 15). |
+| Imagery source | **Esri World Imagery** (worldwide, high resolution), **IGN aerial photos** (France and its overseas departments such as Réunion, 20 cm, open licence; Esri fills areas outside France), **USGS** (USA only, public domain, up to detail 16), **Sentinel-2 cloudless** (worldwide 10 m, non-commercial licence, up to detail 15). |
 | Detail | Imagery zoom level. 15 ≈ 4.8 m/px, **16 ≈ 2.4 m/px** (recommended), 17 ≈ 1.2 m/px, 18 ≈ 0.6 m/px at the equator. Each step needs 4× the downloads and disk space. |
 | Mesh detail | Terrain grid spacing: Coarse 400 m, Normal 200 m, Fine 100 m. |
 | Sea, lakes and rivers | Cut water from OpenStreetMap into the mesh. Without it, the sea is shown as photo at sea level. |
@@ -74,9 +80,11 @@ so the next build resumes quickly.
 ## Command line
 
 ```
-python -m xpscenery build +43+005 +43+006 --zoom 16 --provider esri --mesh Normal
-python -m xpscenery build --help
+run.bat build +43+005 +43+006 --zoom 16 --provider esri --mesh Normal
+run.bat build --help
 ```
+
+(`./run.sh build ...` on macOS / Linux, or `.venv\Scripts\python -m xpscenery build ...` directly.)
 
 ## More imagery sources
 
@@ -94,6 +102,10 @@ python -m xpscenery build --help
 
 * Imagery belongs to its provider. Check each provider's terms of use before you download
   imagery in bulk. Scenery made with Sentinel-2 cloudless is for non-commercial use only.
+  IGN imagery is under the Licence Ouverte / Etalab 2.0: credit "Source: IGN, BD ORTHO" if you
+  share scenery made with it.
+* Google Maps / Google Earth imagery is not offered: Google's terms forbid bulk downloading,
+  storing tiles for offline use and building terrain models from their imagery.
 * Water data © OpenStreetMap contributors, ODbL.
 * Elevation: AWS Terrain Tiles (Mapzen), with data from SRTM, GMTED, ETOPO1 and others; see
   <https://github.com/tilezen/joerd/blob/master/docs/attribution.md>.
@@ -105,9 +117,16 @@ python -m xpscenery build --help
   tile is still built, using the elevation data for the sea. Rebuild it later for exact coastlines.
 * **Scenery does not show in X-Plane**: check `Custom Scenery/scenery_packs.ini`. `zOrtho_` packs
   must be *below* airports and overlay packs, and `yOrtho_Overlays` must be above the `zOrtho_` packs.
+* **Land shown as sea, or sea shown as land**: usually a broken coastline in OpenStreetMap. The
+  log then shows a WARNING and the tile's OpenStreetMap download is discarded, so rebuilding the
+  tile later fetches it again. To force it, delete `data/cache/osm/water_<tile>.json.gz`.
+* **Patchy imagery** (colour jumps, clouds, blurry areas): Esri's imagery is a mosaic of many
+  sources and its quality varies by region. Try another imagery source, e.g. IGN for France
+  and its overseas departments.
 * **Bumpy runways**: the DSF is marked so that X-Plane flattens the terrain under airports.
   Choosing a coarser mesh also helps.
 * A log of the last build is saved in `data/last_build.log`.
+* **Package problems**: delete the `.venv` folder and start `run.bat` again to reinstall them.
 
 ## Known limitations
 
